@@ -34,6 +34,25 @@ export default async function handler(req,res) {
   if (!process.env.CRON_SECRET || !matches(req.headers.authorization, 'Bearer ' + process.env.CRON_SECRET)) return res.status(403).end()
   try {
     const db = database()
+    // Настройка выполняется отдельно от рассылки, только с серверной авторизацией.
+    if (req.method === 'POST' && req.body?.action === 'configure_bot') {
+      const url = new URL(process.env.MINI_APP_URL)
+      const secret = process.env.TELEGRAM_WEBHOOK_SECRET
+      if (url.protocol !== 'https:' || !secret || process.env.VERCEL_ENV !== 'production') return res.status(503).end()
+      await telegram('setWebhook', {
+        url: new URL('/api/bot',url).href, secret_token:secret,
+        allowed_updates:['message','callback_query'], drop_pending_updates:false
+      })
+      await telegram('setMyCommands', { commands:[
+        ['start','Начало работы'],['menu','Показать кнопки'],['hide','Скрыть кнопки'],
+        ['today','Вода за сегодня'],['streak','Серия дней'],['garden','Открыть сад'],
+        ['history','Последние семь дней'],['help','Краткая помощь']
+      ].map(([command,description]) => ({ command,description })) })
+      await telegram('setChatMenuButton', { menu_button:{
+        type:'web_app',text:'Мой сад',web_app:{ url:url.href }
+      } })
+      return res.status(200).json({ configured:true })
+    }
     let last = 0, failed = 0
     while (true) {
       const users = await read(db.from('users').select('id,zone,muted_day,reminder_times,quiet_start,quiet_end,last_notified_at,returned_prompt,created_at')
