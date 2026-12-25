@@ -1,167 +1,27 @@
-import { createClient } from '@supabase/supabase-js'
-import crypto from 'crypto'
+import { ADMIN_ID, endpoint, garden, read, requireValid, snapshot, undo } from './_shared.js'
 
-export default async function handler(req, res) {
-	if (req.method !== 'POST') return res.status(405).end()
+const clock = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
 
-	const { initData, action, payload } = req.body
-	const botToken = process.env.TELEGRAM_BOT_TOKEN
-	const supabaseUrl = process.env.VITE_SUPABASE_URL
-	const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-
-	if (!botToken || !supabaseUrl || !supabaseKey || !initData) {
-		return res.status(500).json({ error: 'Ошибка конфигурации' })
-	}
-
-	const params = new URLSearchParams(initData)
-	const hash = params.get('hash')
-	params.delete('hash')
-	const dataCheckString = Array.from(params.entries())
-		.sort(([a], [b]) => a.localeCompare(b))
-		.map(([key, value]) => `${key}=${value}`)
-		.join('\n')
-	const secretKey = crypto
-		.createHmac('sha256', 'WebAppData')
-		.update(botToken)
-		.digest()
-	const calculatedHash = crypto
-		.createHmac('sha256', secretKey)
-		.update(dataCheckString)
-		.digest('hex')
-
-	if (calculatedHash !== hash)
-		return res.status(403).json({ error: 'Invalid initData' })
-
-	const user = JSON.parse(params.get('user'))
-	const supabase = createClient(supabaseUrl, supabaseKey)
-
-	try {
-		if (action === 'delete_log') {
-			const { error } = await supabase
-				.from('water_logs')
-				.delete()
-				.eq('id', payload.logId)
-				.eq('user_id', user.id)
-			if (error) throw error
-			return res.status(200).json({ ok: true })
-		}
-
-		if (action === 'clear_logs') {
-			const { error } = await supabase
-				.from('water_logs')
-				.delete()
-				.eq('user_id', user.id)
-				.gte('logged_at', payload.startOfDay)
-			if (error) throw error
-			return res.status(200).json({ ok: true })
-		}
-
-		if (action === 'update_profile') {
-			const { error } = await supabase.from('users').upsert({
-				id: user.id,
-				first_name: payload.name,
-				weight_kg: payload.weight,
-				water_goal_ml: payload.weight * 30
-			})
-			if (error) throw error
-			return res.status(200).json({ ok: true })
-		}
-
-		if (action === 'update_appearance') {
-			const { error } = await supabase
-				.from('users')
-				.update({
-					active_title_id: payload.activeTitleId,
-					active_frame_css: payload.activeFrameCss
-				})
-				.eq('id', user.id)
-			if (error) throw error
-			return res.status(200).json({ ok: true })
-		}
-
-		if (action === 'buy_item') {
-			const { itemId, price } = payload
-			const { data: profile } = await supabase
-				.from('users')
-				.select('diamonds')
-				.eq('id', user.id)
-				.single()
-			if (!profile) throw new Error('Профиль не найден')
-			if (profile.diamonds < price) throw new Error('Недостаточно алмазов!')
-
-			if (price > 0) {
-				await supabase
-					.from('users')
-					.update({ diamonds: profile.diamonds - price })
-					.eq('id', user.id)
-			}
-			const { error: insertError } = await supabase
-				.from('inventory')
-				.insert({ user_id: user.id, item_id: itemId })
-			if (insertError && insertError.code !== '23505')
-				throw new Error('Ошибка инвентаря')
-			return res.status(200).json({ ok: true })
-		}
-
-		if (action === 'claim_achievement') {
-			const { achId, reward } = payload
-			const { data: existing } = await supabase
-				.from('user_achievements')
-				.select('id')
-				.eq('user_id', user.id)
-				.eq('ach_id', achId)
-				.maybeSingle()
-			if (existing) throw new Error('Награда уже получена')
-
-			await supabase
-				.from('user_achievements')
-				.insert({ user_id: user.id, ach_id: achId })
-			const { data: profile } = await supabase
-				.from('users')
-				.select('diamonds')
-				.eq('id', user.id)
-				.single()
-			await supabase
-				.from('users')
-				.update({ diamonds: profile.diamonds + reward })
-				.eq('id', user.id)
-			return res.status(200).json({ ok: true })
-		}
-
-		// НОВОЕ: НАГРАДА ЗА КВЕСТ
-		if (action === 'claim_quest') {
-			const { questId, reward, claimDate } = payload
-
-			const { data: existing } = await supabase
-				.from('user_quests_claims')
-				.select('id')
-				.eq('user_id', user.id)
-				.eq('quest_id', questId)
-				.eq('claim_date', claimDate)
-				.maybeSingle()
-			if (existing) throw new Error('Награда уже получена')
-
-			await supabase.from('user_quests_claims').insert({
-				user_id: user.id,
-				quest_id: questId,
-				claim_date: claimDate
-			})
-
-			const { data: profile } = await supabase
-				.from('users')
-				.select('diamonds')
-				.eq('id', user.id)
-				.single()
-			await supabase
-				.from('users')
-				.update({ diamonds: profile.diamonds + reward })
-				.eq('id', user.id)
-
-			return res.status(200).json({ ok: true })
-		}
-
-		return res.status(400).json({ error: 'Unknown action' })
-	} catch (err) {
-		return res.status(400).json({ error: err.message })
-	}
-}
+export default endpoint(async (db, me, action, payload) => {
+  if (action === 'delete_log') return undo(db, me.id, payload.logId)
+  if (action === 'history') {
+    requireValid(/^\d{4}-\d{2}-\d{2}$/.test(payload.day))
+    return garden(await read(db.rpc('water_state', { p_user_id: me.id, p_day: payload.day })))
+  }
+  if (action === 'settings') {
+    const { first_name, water_goal_ml, zone, reminders, reminder_times, quiet_start, quiet_end, share_progress, weight_kg } = payload
+    requireValid(typeof first_name === 'string' && first_name.trim() && first_name.length <= 64)
+    requireValid(Number.isInteger(water_goal_ml) && water_goal_ml > 0 && water_goal_ml <= 10000, 'Проверь дневную цель')
+    requireValid(weight_kg === null || (Number.isInteger(weight_kg) && weight_kg > 0 && weight_kg <= 999))
+    requireValid(typeof zone === 'string' && (zone === 'UTC' || /^[A-Za-z_]+\/[A-Za-z_+0-9/-]+$/.test(zone)), 'Выбери часовой пояс')
+    try { new Intl.DateTimeFormat('ru', { timeZone:zone }).format() } catch { requireValid(false, 'Выбери часовой пояс') }
+    requireValid(typeof reminders === 'boolean' && typeof share_progress === 'boolean')
+    requireValid(clock(quiet_start) && clock(quiet_end) && quiet_start !== quiet_end, 'Проверь тихие часы')
+    requireValid(Array.isArray(reminder_times) && reminder_times.length >= 1 && reminder_times.length <= 3 && reminder_times.every(clock))
+    await read(db.from('users').update({ first_name: first_name.trim(), water_goal_ml, weight_kg, zone, reminders,
+      reminder_times: [...new Set(reminder_times)].sort(), quiet_start, quiet_end, share_progress }).eq('id', me.id))
+    return { ok: true }
+  }
+  requireValid(action === 'home')
+  return { me, admin: me.id === ADMIN_ID, state: await snapshot(db, me.id) }
+})

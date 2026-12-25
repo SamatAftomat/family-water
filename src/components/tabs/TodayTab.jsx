@@ -1,186 +1,33 @@
-import LogRow from '../LogRow'
+import { useState } from 'react'
+import Garden from '../Garden'
 
-export default function TodayTab({
-	total,
-	goal,
-	progress,
-	logs,
-	addWater,
-	showCustom,
-	setShowCustom,
-	customAmount,
-	setCustomAmount,
-	removeLog,
-	goToTab,
-	invites,
-	onShareProgress
-}) {
-	return (
-		<>
-			{invites && invites.length > 0 && (
-				<div
-					onClick={() => goToTab('family')}
-					style={{
-						background: '#fff3e0',
-						border: '1px solid #ffe0b2',
-						padding: '16px',
-						borderRadius: '16px',
-						marginBottom: '16px',
-						cursor: 'pointer',
-						display: 'flex',
-						alignItems: 'center',
-						justifyContent: 'space-between'
-					}}
-				>
-					<div>
-						<div
-							style={{ fontWeight: 'bold', color: '#e65c00', fontSize: '15px' }}
-						>
-							Вас приглашают в семью! 💌
-						</div>
-						<div
-							style={{ fontSize: '13px', color: '#d84315', marginTop: '4px' }}
-						>
-							Нажмите, чтобы посмотреть
-						</div>
-					</div>
-					<div style={{ fontSize: '24px' }}>👉</div>
-				</div>
-			)}
-
-			<section className="progress-card">
-				<div className="progress-ring">
-					<svg viewBox="0 0 120 120">
-						<defs>
-							<linearGradient
-								id="ringGradient"
-								x1="0%"
-								y1="0%"
-								x2="100%"
-								y2="100%"
-							>
-								<stop
-									offset="0%"
-									stopColor="#ffffff"
-									stopOpacity="1"
-								/>
-								<stop
-									offset="100%"
-									stopColor="#a0e0ff"
-									stopOpacity="0.9"
-								/>
-							</linearGradient>
-						</defs>
-						<circle
-							className="ring-track"
-							cx="60"
-							cy="60"
-							r="50"
-							pathLength="100"
-						/>
-						<circle
-							className={`ring-value ${progress >= 100 ? 'ring-complete' : ''}`}
-							cx="60"
-							cy="60"
-							r="50"
-							pathLength="100"
-							stroke="url(#ringGradient)"
-							style={{ strokeDasharray: `${progress} 100` }}
-						/>
-					</svg>
-					<div className="ring-center">
-						<strong>{progress}%</strong>
-						<small>{total} из {goal} мл</small>
-					</div>
-				</div>
-				<div className="progress-copy">
-					<span>Выпито сегодня</span>
-					<strong>{total} мл</strong>
-					<small>
-						{goal - total > 0
-							? `Осталось ${goal - total} мл`
-							: 'Норма выполнена!'}
-					</small>
-				</div>
-
-				{/* УБРАЛИ disabled={isAdding} ИЗ ВСЕХ КНОПОК */}
-				<div className="water-actions">
-					<button
-						className="water-button water-button-blue"
-						onClick={() => addWater(100)}
-					>
-						+100
-					</button>
-					<button
-						className="water-button water-button-cyan"
-						onClick={() => addWater(200)}
-					>
-						+200
-					</button>
-					<button
-						className="water-button water-button-green"
-						onClick={() => addWater(300)}
-					>
-						+300
-					</button>
-				</div>
-
-				<button
-					className="custom-water"
-					onClick={() => setShowCustom(!showCustom)}
-				>
-					{showCustom ? '✕ Скрыть' : '＋ Другое количество'}
-				</button>
-				{showCustom && (
-					<div className="custom-form">
-						<input
-							type="number"
-							inputMode="numeric"
-							min="1"
-							max="2000"
-							placeholder="Например, 250"
-							aria-label="Количество воды в миллилитрах"
-							value={customAmount}
-							onChange={e => setCustomAmount(e.target.value.replace(/\D/g, '').slice(0, 4))}
-							autoFocus
-						/>
-						<span className="custom-unit">мл</span>
-						<button disabled={!customAmount || Number(customAmount) <= 0} onClick={() => addWater(customAmount)}>Добавить</button>
-					</div>
-				)}
-
-				<button
-					className="custom-water"
-					onClick={onShareProgress}
-				>
-					📤 Поделиться прогрессом
-				</button>
-			</section>
-
-			<section className="section-block">
-				<div className="section-heading">
-					<h2>Последние записи</h2>
-					<button
-						className="link-button"
-						onClick={() => goToTab('diary')}
-					>
-						Все записи
-					</button>
-				</div>
-				{logs.length === 0 ? (
-					<p className="empty-note">Добавь первый стакан воды за сегодня.</p>
-				) : (
-					<div className="log-list">
-						{logs.slice(0, 4).map(log => (
-							<LogRow
-								key={log.id}
-								log={log}
-								onRemove={removeLog}
-							/>
-						))}
-					</div>
-				)}
-			</section>
-		</>
-	)
+export default function Today({ state:s, event, busy, change }) {
+  const [custom,setCustom] = useState(false)
+  const percent = Math.floor(s.total * 100 / s.goal)
+  const add = amount => change('add',{ amount })
+  return <>
+    <section className="scene">
+      <Garden stage={s.stage} event={event}/>
+      <div className="stage"><strong>{s.title}</strong><span>Этап {s.stage+1} из 5</span></div>
+    </section>
+    <section className="water">
+      <div className="row"><div><b className="volume">{s.total}</b> <span>/ {s.goal} мл</span></div><b className="percent">{percent}%</b></div>
+      <div className="track"><div style={{ width:Math.min(percent,100)+'%' }}/></div>
+      <div className="actions">{[100,200,300].map(n =>
+        <button key={n} disabled={busy} onClick={() => add(n)}>+{n}<small>мл</small></button>)}
+        <button aria-expanded={custom} disabled={busy} onClick={() => setCustom(!custom)}>＋<small>Свой</small></button>
+      </div>
+      {custom && <form className="row" onSubmit={async e => {
+        e.preventDefault()
+        if (await add(Number(e.currentTarget.elements.amount.value))) setCustom(false)
+      }}><input name="amount" aria-label="Объём в миллилитрах" placeholder="1–2000 мл" type="number" inputMode="numeric" min="1" max="2000" required autoFocus/>
+        <button disabled={busy}>Записать</button></form>}
+    </section>
+    <div className="growth"><div><b>☀ Серия</b><span>{s.streak} дн.</span></div>
+      <details><summary>{s.next ? 'Дальше · ' + s.next : 'Сад вырос'}<small>{s.next ? 'Осталось баллов · ' + s.remaining : 'Все этапы пройдены'} ⓘ</small></summary>
+        <p>Один балл за день с записью, ещё один за достижение цели. Серия считает дни подряд с выполненной целью. Во время перерыва сад сохраняется.</p>
+      </details></div>
+    {s.logs.length > 0 && <div className="row last"><span>{s.logs[0].time} · {s.logs[0].amount} мл</span>
+      <button disabled={busy} onClick={() => change('delete_log',{ logId:s.logs[0].id })}>Отменить запись</button></div>}
+  </>
 }

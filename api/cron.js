@@ -1,134 +1,50 @@
-import { createClient } from '@supabase/supabase-js'
-import {
-	morningMessages,
-	dayMessages,
-	eveningMessages,
-	threatMessages
-} from './messages.js'
+import { database, localTime, matches, read, snapshot, telegram } from './_shared.js'
 
-export default async function handler(req, res) {
-	const { searchParams } = new URL(
-		req.url,
-		`https://${req.headers.host || 'localhost'}`
-	)
-	const secret = searchParams.get('key')
+const minutes = time => Number(time.slice(0,2))*60 + Number(time.slice(3,5))
+export function due(u, now) {
+  const { day, time } = localTime(u.zone, now)
+  const { quiet_start:a, quiet_end:b } = u
+  if (u.muted_day === day || (a < b ? time >= a && time < b : time >= a || time < b)) return false
+  if (u.last_notified_at && now - Date.parse(u.last_notified_at) < 3*3600000) return false
+  return u.reminder_times.some(t => minutes(time) >= minutes(t) && minutes(time)-minutes(t)<15)
+}
 
-	if (secret !== 'water_secret_2024') {
-		return res.status(401).json({ error: 'Unauthorized: Неверный ключ' })
-	}
+async function remind(db, user) {
+  const now = new Date()
+  if (!due(user, now)) return
+  const s = await snapshot(db, user.id)
+  if (s.total >= s.goal) return
+  const away = Date.parse(s.today)-Date.parse(s.last_day || user.created_at.slice(0,10)) >= 7*86400000
+  if (away && user.returned_prompt) return
+  const stamp = now.toISOString()
+  const cutoff = new Date(now.getTime()-15*60000).toISOString()
+  const claim = await read(db.from('users').update({ reminder_claim:stamp })
+    .eq('id',user.id).eq('reminders',true).or('reminder_claim.is.null,reminder_claim.lt.' + cutoff).select('*').maybeSingle())
+  if (!claim || claim.is_banned || !due(claim,now) || (away && claim.returned_prompt)) return
+  const current = await snapshot(db,user.id)
+  if (current.today !== s.today || current.total >= current.goal || current.last_day !== s.last_day) return
+  await telegram('sendMessage', { chat_id:user.id,
+    text:away ? '🌿 Сад на месте. Возвращайся к дневнику, когда захочется.' : '💧 Если хочется пить, можно сделать паузу. Записать воду можно прямо здесь.',
+    reply_markup:{ inline_keyboard:[[{ text:'Без напоминаний сегодня', callback_data:'mute:' + s.today }]] }
+  })
+  await read(db.from('users').update({ last_notified_at:stamp, ...(away ? { returned_prompt:true } : {}) }).eq('id',user.id))
+}
 
-	const botToken = process.env.TELEGRAM_BOT_TOKEN
-	const supabaseUrl = process.env.VITE_SUPABASE_URL
-	const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-
-	if (!botToken || !supabaseUrl || !supabaseKey) {
-		return res.status(500).json({ error: 'В Vercel не добавлены переменные!' })
-	}
-
-	const supabase = createClient(supabaseUrl, supabaseKey)
-	const now = new Date()
-
-	const moscowTime = new Date(now.getTime() + 3 * 60 * 60 * 1000)
-	const hour = moscowTime.getUTCHours()
-
-	const today = moscowTime.toISOString().slice(0, 10)
-	const startOfDay = new Date(`${today}T00:00:00+03:00`).toISOString()
-	const endOfDay = new Date(`${today}T23:59:59.999+03:00`).toISOString()
-
-	let isThreat = false
-	if (hour >= 21 && hour < 23) isThreat = true
-
-	if (hour < 7 || hour >= 23)
-		return res.status(200).json({ msg: 'Ночь, бот молчит' })
-
-	const yesterday = new Date(moscowTime.getTime() - 24 * 60 * 60 * 1000)
-		.toISOString()
-		.slice(0, 10)
-
-	const { data: users, error } = await supabase.from('users').select('*')
-	if (error || !users || users.length === 0)
-		return res.status(200).json({ msg: 'В базе нет пользователей' })
-
-	let sentCount = 0
-	let skippedCount = 0
-
-	for (const user of users) {
-		const lastNotified = user.last_notified_at
-			? new Date(user.last_notified_at)
-			: null
-		if (lastNotified) {
-			const diffInHours = (now - lastNotified) / (1000 * 60 * 60)
-			if (diffInHours < 1.5) {
-				skippedCount++
-				continue
-			}
-		}
-
-		const { data: logs } = await supabase
-			.from('water_logs')
-			.select('amount_ml')
-			.eq('user_id', user.id)
-			.gte('logged_at', startOfDay)
-			.lte('logged_at', endOfDay)
-
-		const totalDrunk = logs?.reduce((sum, log) => sum + log.amount_ml, 0) || 0
-		const goal = user.water_goal_ml || 2100
-
-		if (totalDrunk >= goal) {
-			skippedCount++
-			continue
-		}
-
-		// УМНЫЕ НАПОМИНАНИЯ
-		let text = ''
-		const progress = totalDrunk / goal
-
-		// Strick живой, только если норма выполнена сегодня или вчера
-		const reached = user.goal_reached_date
-		const liveStreak =
-			reached === today || reached === yesterday ? user.streak_days || 0 : 0
-
-		if (isThreat) {
-			if (liveStreak > 0) {
-				text = `⚠️ Твой стрик ${liveStreak} дней под угрозой! Выпей еще ${goal - totalDrunk} мл до конца дня!`
-			} else {
-				text = `⏰ Осталось совсем мало времени! Успей выпить ${goal - totalDrunk} мл воды.`
-			}
-		} else if (progress === 0) {
-			// Если еще ничего не пил
-			if (hour < 12)
-				text = `☀️ Доброе утро! Начни день со стакана воды. Твоя цель: ${goal} мл.`
-			else if (hour < 18)
-				text = `💧 Ты еще не пил воду сегодня! Самое время начать. Цель: ${goal} мл.`
-			else
-				text = `😱 Ты не выпил ни капли за день! Срочно выпей хотя бы стакан воды.`
-		} else if (progress < 0.5) {
-			// Выпил меньше половины
-			if (hour < 18)
-				text = `💧 Ты выпил ${totalDrunk} из ${goal} мл. Продолжай в том же духе!`
-			else
-				text = `🌆 Вечер уже близко. Ты выпил только ${totalDrunk} мл. Осталось ${goal - totalDrunk} мл!`
-		} else if (progress < 0.9) {
-			// Выпил больше половины
-			text = `💪 Отличный прогресс! Ты выпил ${totalDrunk} мл. Осталось совсем немного: ${goal - totalDrunk} мл!`
-		} else {
-			// Почти у цели
-			text = `🔥 Ты почти у цели! Осталось выпить всего ${goal - totalDrunk} мл. Сделай последний рывок!`
-		}
-
-		if (text) {
-			await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ chat_id: user.id, text })
-			})
-			sentCount++
-			await supabase
-				.from('users')
-				.update({ last_notified_at: now.toISOString() })
-				.eq('id', user.id)
-		}
-	}
-
-	res.status(200).json({ ok: true, sent: sentCount, skipped: skippedCount })
+export default async function handler(req,res) {
+  if (!process.env.CRON_SECRET || !matches(req.headers.authorization, 'Bearer ' + process.env.CRON_SECRET)) return res.status(403).end()
+  try {
+    const db = database()
+    let last = 0, failed = 0
+    while (true) {
+      const users = await read(db.from('users').select('id,zone,muted_day,reminder_times,quiet_start,quiet_end,last_notified_at,returned_prompt,created_at')
+        .eq('reminders', true).not('is_banned','is',true).gt('id',last).order('id').limit(100))
+      if (!users.length) break
+      for (let i=0;i<users.length;i+=5) {
+        const results = await Promise.allSettled(users.slice(i,i+5).map(u => remind(db,u)))
+        failed += results.filter(r => r.status === 'rejected').length
+      }
+      last = users.at(-1).id
+    }
+    return res.status(failed ? 503 : 200).json({ failed })
+  } catch { return res.status(503).end() }
 }

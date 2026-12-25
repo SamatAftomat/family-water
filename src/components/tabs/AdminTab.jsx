@@ -31,7 +31,6 @@ export default function AdminTab() {
 	const [itemToRemove, setItemToRemove] = useState('')
 
 	const loadData = async () => {
-		setLoading(true)
 		const res = await adminGetUsers()
 		if (res.error) showToast(res.error, 'error')
 		else {
@@ -44,24 +43,28 @@ export default function AdminTab() {
 	}
 
 	useEffect(() => {
-		loadData()
+		const timer = setTimeout(loadData, 0)
+		return () => clearTimeout(timer)
 	}, [])
 
 	const handleDiamonds = async (id, amount) => {
-		await adminUpdateDiamonds(id, amount)
+		const result = await adminUpdateDiamonds(id, amount)
+		if (result.error) return showToast(result.error)
 		showToast('Алмазы обновлены', 'success')
 		loadData()
 	}
 
 	const handleResetStreak = async id => {
 		if (!window.confirm('Сбросить стрик?')) return
-		await adminResetStreak(id)
+		const result = await adminResetStreak(id)
+		if (result.error) return showToast(result.error)
 		showToast('Стрик сброшен', 'info')
 		loadData()
 	}
 
 	const handleToggleBan = async (id, currentStatus) => {
-		await adminToggleBan(id, !currentStatus)
+		const result = await adminToggleBan(id, !currentStatus)
+		if (result.error) return showToast(result.error)
 		showToast(
 			!currentStatus ? 'Пользователь забанен' : 'Пользователь разбанен',
 			'info'
@@ -74,14 +77,16 @@ export default function AdminTab() {
 			'Введите ID предмета (например: theme_space, title_aqua, frame_gold):'
 		)
 		if (!itemId) return
-		await adminGiveItem(id, itemId)
+		const result = await adminGiveItem(id, itemId)
+		if (result.error) return showToast(result.error)
 		showToast('Предмет выдан', 'success')
 	}
 
 	const handleSendMessage = async id => {
 		const text = prompt('Введите сообщение для пользователя:')
 		if (!text) return
-		await adminSendMessage(id, text)
+		const result = await adminSendMessage(id, text)
+		if (result.error) return showToast(result.error)
 		showToast('Сообщение отправлено', 'success')
 	}
 
@@ -90,7 +95,8 @@ export default function AdminTab() {
 	}
 
 	const savePrices = async () => {
-		await adminUpdatePrices(prices)
+		const result = await adminUpdatePrices(prices)
+		if (result.error) return showToast(result.error)
 		showToast('Цены сохранены', 'success')
 	}
 
@@ -105,7 +111,8 @@ export default function AdminTab() {
 
 	const handleRemoveItem = async () => {
 		if (!itemToRemove) return
-		await adminRemoveItem(selectedUser.id, itemToRemove)
+		const result = await adminRemoveItem(selectedUser.id, itemToRemove)
+		if (result.error) return showToast(result.error)
 		showToast('Предмет забран', 'info')
 		setItemToRemove('')
 		setSelectedUser(null)
@@ -113,7 +120,8 @@ export default function AdminTab() {
 
 	const handleClearInventory = async () => {
 		if (!window.confirm('Полностью очистить инвентарь пользователя?')) return
-		await adminClearInventory(selectedUser.id)
+		const result = await adminClearInventory(selectedUser.id)
+		if (result.error) return showToast(result.error)
 		showToast('Инвентарь очищен', 'info')
 		setSelectedUser(null)
 	}
